@@ -1,12 +1,11 @@
-
-from sentence_transformers import SentenceTransformer
+from fastembed import TextEmbedding
 
 
 # --------------------------------------------------
 # 1. MODEL CONFIGURATION
 # --------------------------------------------------
 
-MODEL_NAME = "all-MiniLM-L6-v2"
+MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
 
 model = None
 
@@ -21,9 +20,8 @@ def get_model():
 
     if model is None:
 
-        model = SentenceTransformer(
-            MODEL_NAME,
-            device="cpu"
+        model = TextEmbedding(
+            model_name=MODEL_NAME
         )
 
     return model
@@ -55,11 +53,11 @@ def generate_embeddings(chunks):
 
     embedding_model = get_model()
 
-    embeddings = embedding_model.encode(
-        chunks,
-        normalize_embeddings=True,
-        batch_size=8,
-        show_progress_bar=False
+    embeddings = list(
+        embedding_model.embed(
+            chunks,
+            batch_size=8
+        )
     )
 
     return embeddings
