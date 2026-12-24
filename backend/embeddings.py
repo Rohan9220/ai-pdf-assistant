@@ -1,32 +1,49 @@
+
 from sentence_transformers import SentenceTransformer
 
 
 # --------------------------------------------------
-# 1. LOAD EMBEDDING MODEL
+# 1. MODEL CONFIGURATION
 # --------------------------------------------------
 
 MODEL_NAME = "all-MiniLM-L6-v2"
 
-model = SentenceTransformer(MODEL_NAME)
+model = None
 
 
 # --------------------------------------------------
-# 2. GENERATE EMBEDDINGS
+# 2. LOAD MODEL WHEN REQUIRED
+# --------------------------------------------------
+
+def get_model():
+
+    global model
+
+    if model is None:
+
+        model = SentenceTransformer(
+            MODEL_NAME,
+            device="cpu"
+        )
+
+    return model
+
+
+# --------------------------------------------------
+# 3. GENERATE EMBEDDINGS
 # --------------------------------------------------
 
 def generate_embeddings(chunks):
 
-    if not chunks:
-        return []
-
-    # Validate input
     if not isinstance(chunks, list):
 
         raise ValueError(
             "Input must be a list of text chunks."
         )
 
-    # Remove empty text
+    if not chunks:
+        return []
+
     chunks = [
         str(chunk).strip()
         for chunk in chunks
@@ -36,11 +53,12 @@ def generate_embeddings(chunks):
     if not chunks:
         return []
 
-    # Generate normalized embeddings
-    embeddings = model.encode(
+    embedding_model = get_model()
+
+    embeddings = embedding_model.encode(
         chunks,
         normalize_embeddings=True,
-        batch_size=32,
+        batch_size=8,
         show_progress_bar=False
     )
 
@@ -48,7 +66,7 @@ def generate_embeddings(chunks):
 
 
 # --------------------------------------------------
-# 3. TEST EMBEDDINGS
+# 4. TEST EMBEDDINGS
 # --------------------------------------------------
 
 if __name__ == "__main__":
