@@ -4,6 +4,10 @@ An AI-powered PDF question-answering application built using **React, FastAPI, a
 
 Upload PDF documents, ask questions in natural language, and receive AI-generated answers grounded in document content, with source references and answer verification.
 
+## Application Preview
+
+![AI PDF Assistant Screenshot](screenshots/ai-pdf-assistant.png)
+
 ## Features
 
 - **PDF Upload and Processing** — Upload and extract content from PDF documents.
