@@ -1881,7 +1881,7 @@ function App() {
                           {msg.retrievalQuality && (
                             <div
                               className={`retrieval-quality-card ${
-                                msg.retrievalQuality.quality
+                                msg.retrievalQuality.quality || "unknown"
                               }`}
                             >
                               <div className="retrieval-quality-header">
@@ -1901,6 +1901,36 @@ function App() {
                                 ).toFixed(3)}
                               </div>
 
+                              {/* TOPIC MATCH */}
+                              <div className="retrieval-topic-status">
+                                <strong>📚 Topic in PDF:</strong>{" "}
+                                {msg.retrievalQuality.topic_found === true
+                                  ? "Yes, the topic is mentioned"
+                                  : msg.retrievalQuality.topic_found === false
+                                    ? "No matching topic detected"
+                                    : "Not available"}
+                              </div>
+
+                              {/* CONTEXT AVAILABILITY */}
+                              <div className="retrieval-context-status">
+                                <strong>🔍 Context Availability:</strong>{" "}
+                                {msg.retrievalQuality.context_level
+                                  ? msg.retrievalQuality.context_level
+                                      .replace(/_/g, " ")
+                                      .replace(/\b\w/g, (char) =>
+                                        char.toUpperCase(),
+                                      )
+                                  : "Not available"}
+                              </div>
+
+                              {/* RETRIEVAL EXPLANATION */}
+                              {msg.retrievalQuality.message && (
+                                <p className="retrieval-quality-description">
+                                  {msg.retrievalQuality.message}
+                                </p>
+                              )}
+
+                              {/* QUALITY EXPLANATION */}
                               <p className="retrieval-quality-description">
                                 {msg.retrievalQuality.quality === "strong" &&
                                   "Excellent match! Relevant information was found in your document."}
