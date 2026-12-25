@@ -1,3 +1,5 @@
+
+import re
 import numpy as np
 
 from sklearn.metrics.pairwise import cosine_similarity
@@ -5,9 +7,9 @@ from sklearn.metrics.pairwise import cosine_similarity
 from backend.embeddings import generate_embeddings
 
 
-# --------------------------------------------------
+# ==================================================
 # 1. CREATE VECTOR STORE
-# --------------------------------------------------
+# ==================================================
 
 def create_vector_store(chunks):
 
@@ -26,9 +28,9 @@ def create_vector_store(chunks):
     return np.array(chunk_embeddings)
 
 
-# --------------------------------------------------
-# 2. NORMALIZE QUERY
-# --------------------------------------------------
+# ==================================================
+# 2. NORMALIZE TEXT
+# ==================================================
 
 def normalize_query(query):
 
@@ -37,14 +39,48 @@ def normalize_query(query):
     query = query.replace("\u202f", " ")
     query = query.replace("\u00a0", " ")
 
+    query = re.sub(
+        r"[^a-z0-9\s]",
+        " ",
+        query
+    )
+
     query = " ".join(query.split())
 
     return query
 
 
-# --------------------------------------------------
-# 3. FILTER CHUNKS BY MODULE
-# --------------------------------------------------
+# ==================================================
+# 3. KEYWORD EXTRACTION
+# ==================================================
+
+def extract_keywords(text):
+
+    normalized = normalize_query(text)
+
+    stop_words = {
+        "what", "why", "how", "when", "where",
+        "who", "which", "is", "are", "was",
+        "were", "the", "a", "an", "of", "to",
+        "in", "on", "for", "and", "or", "with",
+        "does", "do", "did", "can", "could",
+        "would", "should", "explain", "describe",
+        "tell", "me", "about", "purpose", "use",
+        "used", "uses", "mean", "means"
+    }
+
+    words = [
+        word
+        for word in normalized.split()
+        if word not in stop_words and len(word) > 2
+    ]
+
+    return words
+
+
+# ==================================================
+# 4. FILTER CHUNKS BY MODULE
+# ==================================================
 
 def filter_by_module(query, chunks):
 
@@ -90,12 +126,59 @@ def filter_by_module(query, chunks):
 
             filtered_indices.append(index)
 
-    return filtered_indices if filtered_indices else list(range(len(chunks)))
+    return (
+        filtered_indices
+        if filtered_indices
+        else list(range(len(chunks)))
+    )
 
 
-# --------------------------------------------------
-# 4. SEARCH RELEVANT CHUNKS
-# --------------------------------------------------
+# ==================================================
+# 5. KEYWORD MATCH SCORE
+# ==================================================
+
+def calculate_keyword_score(query, chunk_text):
+
+    query_keywords = extract_keywords(query)
+
+    chunk_normalized = normalize_query(
+        chunk_text
+    )
+
+    if not query_keywords:
+        return 0.0
+
+    matched_keywords = 0
+
+    for keyword in query_keywords:
+
+        if keyword in chunk_normalized:
+
+            matched_keywords += 1
+
+    keyword_score = (
+        matched_keywords / len(query_keywords)
+    )
+
+    # Exact phrase match gets a small bonus.
+    normalized_query = normalize_query(query)
+
+    if (
+        normalized_query
+        and normalized_query in chunk_normalized
+    ):
+
+        keyword_score = min(
+            1.0,
+            keyword_score + 0.25
+        )
+
+    return keyword_score
+
+
+# ==================================================
+# 6. SEARCH RELEVANT CHUNKS
+# ==================================================
 
 def search_chunks(
     query,
@@ -118,20 +201,19 @@ def search_chunks(
     if chunk_embeddings.size == 0:
         return []
 
-    # Validate embedding count
+    # Validate embedding count.
     if len(chunk_embeddings) != len(chunks):
 
         raise ValueError(
             "Number of chunk embeddings does not match chunks."
         )
 
-    # Validate top_k
     if top_k <= 0:
         return []
 
-    # --------------------------------------------------
+    # ==================================================
     # STEP 1: MODULE FILTERING
-    # --------------------------------------------------
+    # ==================================================
 
     filtered_indices = filter_by_module(
         query,
@@ -150,9 +232,9 @@ def search_chunks(
     if len(filtered_chunks) == 0:
         return []
 
-    # --------------------------------------------------
-    # STEP 2: GENERATE QUERY EMBEDDING
-    # --------------------------------------------------
+    # ==================================================
+    # STEP 2: QUERY EMBEDDING
+    # ==================================================
 
     query_embedding = np.asarray(
         generate_embeddings([query])
@@ -161,7 +243,6 @@ def search_chunks(
     if query_embedding.size == 0:
         return []
 
-    # Validate dimensions
     if query_embedding.ndim != 2:
 
         raise ValueError(
@@ -174,44 +255,103 @@ def search_chunks(
             "Chunk embeddings must be a 2D array."
         )
 
-    if query_embedding.shape[1] != filtered_embeddings.shape[1]:
+    if (
+        query_embedding.shape[1]
+        != filtered_embeddings.shape[1]
+    ):
 
         raise ValueError(
             "Query and document embedding dimensions do not match."
         )
 
-    # --------------------------------------------------
-    # STEP 3: CALCULATE SIMILARITY
-    # --------------------------------------------------
+    # ==================================================
+    # STEP 3: SEMANTIC SIMILARITY
+    # ==================================================
 
-    scores = cosine_similarity(
+    semantic_scores = cosine_similarity(
         query_embedding,
         filtered_embeddings
     )[0]
 
-    # --------------------------------------------------
-    # STEP 4: SORT RESULTS
-    # --------------------------------------------------
+    # ==================================================
+    # STEP 4: HYBRID RANKING
+    # ==================================================
+
+    combined_scores = []
+
+    for index, chunk in enumerate(filtered_chunks):
+
+        chunk_text = chunk.get(
+            "text",
+            ""
+        )
+
+        semantic_score = float(
+            semantic_scores[index]
+        )
+
+        keyword_score = calculate_keyword_score(
+            query,
+            chunk_text
+        )
+
+        # Semantic search contributes 70%.
+        # Keyword matching contributes 30%.
+        combined_score = (
+            0.70 * semantic_score
+            + 0.30 * keyword_score
+        )
+
+        combined_scores.append(
+            combined_score
+        )
+
+    combined_scores = np.asarray(
+        combined_scores
+    )
+
+    # ==================================================
+    # STEP 5: SORT RESULTS
+    # ==================================================
 
     ranked_indices = np.argsort(
-        scores
+        combined_scores
     )[::-1]
 
     results = []
 
     seen_texts = set()
 
-    # --------------------------------------------------
-    # STEP 5: SELECT RELEVANT CHUNKS
-    # --------------------------------------------------
+    # ==================================================
+    # STEP 6: SELECT RELEVANT CHUNKS
+    # ==================================================
 
     for index in ranked_indices:
 
-        score = float(
-            scores[index]
+        semantic_score = float(
+            semantic_scores[index]
         )
 
-        if score < threshold:
+        keyword_score = calculate_keyword_score(
+            query,
+            filtered_chunks[index].get(
+                "text",
+                ""
+            )
+        )
+
+        combined_score = float(
+            combined_scores[index]
+        )
+
+        # Keep candidates if either semantic or
+        # keyword evidence suggests relevance.
+        if (
+            combined_score < threshold
+            and semantic_score < threshold
+            and keyword_score < 0.30
+        ):
+
             continue
 
         chunk = filtered_chunks[index]
@@ -238,7 +378,11 @@ def search_chunks(
 
             "chunk": chunk_text,
 
-            "score": score,
+            "score": combined_score,
+
+            "semantic_score": semantic_score,
+
+            "keyword_score": keyword_score,
 
             "document_id": chunk.get(
                 "document_id"
@@ -256,11 +400,11 @@ def search_chunks(
         if len(results) >= top_k:
             break
 
-    # --------------------------------------------------
-    # STEP 6: DEBUG OUTPUT
-    # --------------------------------------------------
+    # ==================================================
+    # STEP 7: DEBUG OUTPUT
+    # ==================================================
 
-    print("\n--- Smart RAG Retrieval ---")
+    print("\n--- Hybrid RAG Retrieval ---")
 
     print(f"Query: {query}")
 
@@ -269,9 +413,16 @@ def search_chunks(
     for result in results:
 
         print(
-            f"Score: {result['score']:.4f} | "
+            f"Combined: {result['score']:.4f} | "
+            f"Semantic: {result['semantic_score']:.4f} | "
+            f"Keyword: {result['keyword_score']:.4f} | "
             f"Document: {result['filename']} | "
             f"Page: {result['page']}"
         )
 
     return results
+
+
+# ==================================================
+# END OF RETRIEVAL MODULE
+# ==================================================
