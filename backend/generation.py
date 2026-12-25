@@ -1,6 +1,7 @@
+
 # =====================================================
 # AI PDF ASSISTANT — GENERATION MODULE
-# Complete Replaceable generation.py
+# Improved RAG Answer Quality
 # Automatic Model Fallback + Rate Limit Handling
 # =====================================================
 
@@ -125,7 +126,6 @@ def groq_request(
 
             error_text = str(e).lower()
 
-            # Try another model for unavailable model errors
             if (
                 "model_not_found" in error_text
                 or "model is not available" in error_text
@@ -139,7 +139,6 @@ def groq_request(
 
                 continue
 
-            # Do not hide unrelated errors
             raise RuntimeError(
                 f"Groq API request failed: {e}"
             ) from e
@@ -182,7 +181,7 @@ def format_history(history=None):
 
 
 # =====================================================
-# 7. ANSWER PROMPT CREATION
+# 7. ANSWER PROMPT CREATION — IMPROVED RAG
 # =====================================================
 
 def create_answer_prompt(question, context, history=None):
@@ -190,32 +189,82 @@ def create_answer_prompt(question, context, history=None):
     conversation_history = format_history(history)
 
     prompt = f"""
-You are an intelligent AI PDF Assistant.
+You are an intelligent AI PDF Assistant with strong reasoning
+and document understanding abilities.
 
-Answer the user's question using the provided PDF context.
+Your task is to answer the user's question accurately,
+helpfully, and transparently using the retrieved PDF context.
 
-IMPORTANT RULES:
+IMPORTANT ANSWERING RULES:
 
-1. Answer using PDF context whenever possible.
-2. Do not invent facts.
-3. If the answer is unavailable, say:
-   "The information is not available in the document."
-4. If only part of the question is answered,
-   explain what is available and what is missing.
-5. Use clear and structured language.
-6. Use bullet points when helpful.
-7. Avoid unnecessary repetition.
-8. Do not claim something is in the PDF unless
-   the provided context supports it.
-9. Use conversation history only to understand
-   the user's question and follow-up context.
-10. Never use history as a replacement for missing PDF data.
+1. First determine what information the PDF context actually contains.
+
+2. If the PDF directly answers the question:
+   Answer clearly using the document information.
+
+3. If the PDF provides PARTIAL information:
+   Explain the relevant information that is present.
+   Clearly identify what the PDF does not explicitly explain.
+   Do not reject the entire question just because the PDF
+   does not contain a complete definition or explanation.
+
+4. If the PDF mentions a topic but does not explain it:
+   First explain what the PDF says about that topic.
+   Then, if useful, provide a general conceptual explanation
+   using your own knowledge.
+   Clearly label this additional explanation as:
+   "General explanation (not explicitly stated in the PDF):"
+
+5. If the question asks for a definition, purpose, meaning,
+   example, application, or conceptual explanation of a topic
+   mentioned in the PDF:
+   You may provide a helpful general explanation even if
+   the PDF only lists the topic.
+   Clearly distinguish this from document content.
+
+6. If the PDF provides some relevant information but not
+   enough to answer every part:
+   Answer the supported parts.
+   Explain which specific details are missing.
+   Do not say that the entire answer is unavailable.
+
+7. If the retrieved context is completely unrelated to the
+   question and contains no useful information:
+   State that the retrieved PDF context does not contain
+   the requested information.
+   You may offer a clearly labeled general explanation
+   if it would help answer the question.
+
+8. Never falsely claim that general knowledge is directly
+   stated in the PDF.
+
+9. Never invent document-specific facts, quotations,
+   statistics, page contents, or definitions.
+
+10. Use conversation history only to understand the question
+    and follow-up references.
+    Do not treat previous AI answers as verified PDF facts.
+
+11. Use simple, clear, educational language.
+
+12. Answer the actual question directly.
+    Avoid unnecessary introductions and repetitive disclaimers.
+
+13. Use bullet points, examples, or headings when they
+    improve readability.
+
+14. If the user asks a conceptual question, prefer a useful
+    explanation over a short refusal.
+
+15. If the PDF contains only a topic outline, explain that
+    it is an outline and supplement with clearly labeled
+    general knowledge where appropriate.
 
 CONVERSATION HISTORY:
 
 {conversation_history}
 
-PDF CONTEXT:
+RETRIEVED PDF CONTEXT:
 
 {context}
 
@@ -370,13 +419,13 @@ REQUIREMENTS:
 
 1. Start with a short overview.
 2. Identify main topics.
-3. Explain important concepts.
+3. Explain important concepts when the PDF provides explanations.
 4. Include key points and facts.
 5. Use headings and bullet points.
 6. Keep it easy to understand.
-7. Do not invent information.
-8. Use only the provided PDF content.
-9. Include important definitions.
+7. Do not invent document-specific information.
+8. Use only the provided PDF content for document facts.
+9. Include important definitions when available.
 10. Avoid unnecessary repetition.
 
 PDF CONTENT:
@@ -610,6 +659,9 @@ You are an AI answer-grounding verification system.
 
 Compare the generated answer against the retrieved PDF context.
 
+The answer may contain a clearly labeled general explanation.
+Do not treat all general knowledge as a document-supported fact.
+
 QUESTION:
 
 {question}
@@ -624,41 +676,46 @@ GENERATED ANSWER:
 
 RULES:
 
-1. Use only the provided PDF context.
-2. Do not use outside knowledge.
+1. Use only the provided PDF context to determine
+   whether document-specific claims are supported.
+
+2. Do not use outside knowledge to justify claims
+   as being present in the PDF.
+
 3. Identify unsupported or contradicted claims.
+
 4. Do not mark accurate paraphrases as unsupported.
-5. If all important claims are supported,
+
+5. If all document-specific claims are supported,
    use likely_supported.
-6. If important claims are unsupported,
+
+6. If the answer makes unsupported claims about the PDF,
    use unsupported.
+
 7. If verification is unclear,
    use needs_review.
-8. Provide a short explanation.
-9. List unsupported claims and reasons.
-10. Suggest corrections using only PDF information.
-11. If correction is impossible, say the information
-    is unavailable in the retrieved context.
+
+8. A clearly labeled general explanation that is not
+   claimed to come from the PDF should not automatically
+   make the answer unsupported.
+
+9. Provide a short explanation.
+
+10. List unsupported claims and reasons.
+
+11. Suggest corrections using only PDF information.
+
 12. Return ONLY valid JSON.
+
 13. Do not include markdown fences.
 
 JSON FORMAT:
 
 {{
     "status": "likely_supported",
-    "message": "The answer appears supported by the context.",
-    "unsupported_claims": [
-        {{
-            "claim": "Unsupported claim text",
-            "reason": "Why the context does not support it"
-        }}
-    ],
-    "corrections": [
-        {{
-            "claim": "Original unsupported claim",
-            "correction": "Corrected claim based on context"
-        }}
-    ]
+    "message": "The document-specific claims appear supported by the context.",
+    "unsupported_claims": [],
+    "corrections": []
 }}
 
 VALID STATUSES:
