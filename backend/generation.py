@@ -1,4 +1,3 @@
-
 # =====================================================
 # AI PDF ASSISTANT — GENERATION MODULE
 # Improved RAG Answer Quality
@@ -513,7 +512,7 @@ SUMMARY:
 
     if not summary:
         raise RuntimeError(
-            "The AI returned an empty summary."
+            "The AI returned an empty answer."
         )
 
     return summary.strip()
@@ -710,6 +709,7 @@ GENERATED QUESTIONS:
 # =====================================================
 # 15. ANSWER GROUNDING VERIFICATION
 # PDF CLAIMS vs GENERAL KNOWLEDGE
+# DETERMINISTIC MIXED-SOURCE DETECTION
 # =====================================================
 
 def verify_answer_grounding(
@@ -717,13 +717,97 @@ def verify_answer_grounding(
     answer,
     context
 ):
+    """
+    Verify answer grounding.
+
+    Statuses:
+    - likely_supported
+    - mixed_sources
+    - unsupported
+    - needs_review
+
+    Uses AI verification and deterministic rules
+    to improve mixed-source classification.
+    """
+
+    if not isinstance(answer, str) or not answer.strip():
+
+        return {
+            "status": "needs_review",
+            "warning": True,
+            "message": "The answer is empty and cannot be verified.",
+            "unsupported_claims": [],
+            "corrections": [],
+            "verification_method": "fallback"
+        }
+
+    answer_text = answer.strip()
+    answer_lower = answer_text.lower()
+
+    has_pdf_context = (
+        isinstance(context, str)
+        and bool(context.strip())
+    )
+
+    # -------------------------------------------------
+    # 1. DETECT CLEARLY LABELED GENERAL KNOWLEDGE
+    # -------------------------------------------------
+
+    general_knowledge_patterns = [
+        r"general explanation\s*\(\s*not explicitly stated in the pdf\s*\)",
+        r"general explanation\s*\(\s*not explicitly stated in the document\s*\)",
+        r"general explanation\s*\(\s*not stated in the pdf\s*\)",
+        r"general knowledge",
+        r"outside the pdf",
+        r"beyond the pdf"
+    ]
+
+    has_general_knowledge = any(
+        re.search(
+            pattern,
+            answer_lower,
+            re.IGNORECASE
+        )
+        for pattern in general_knowledge_patterns
+    )
+
+    # -------------------------------------------------
+    # 2. DETECT DOCUMENT LIMITATION STATEMENTS
+    # -------------------------------------------------
+
+    document_limitation_patterns = [
+        r"the pdf does not provide",
+        r"the pdf does not explain",
+        r"the pdf does not mention",
+        r"the pdf does not list",
+        r"the document does not provide",
+        r"the document does not explain",
+        r"the document does not mention",
+        r"not explicitly stated in the pdf",
+        r"not explicitly mentioned in the pdf",
+        r"not provided in the pdf",
+        r"not covered in the pdf",
+        r"not included in the pdf"
+    ]
+
+    has_document_limitation = any(
+        re.search(
+            pattern,
+            answer_lower,
+            re.IGNORECASE
+        )
+        for pattern in document_limitation_patterns
+    )
+
+    # -------------------------------------------------
+    # 3. AI VERIFIER PROMPT
+    # -------------------------------------------------
 
     prompt = f"""
 You are an AI answer-grounding verification system.
 
-Your task is to evaluate whether the generated answer
-accurately distinguishes PDF-supported information
-from general knowledge.
+Evaluate whether the answer accurately distinguishes
+PDF-supported information from general knowledge.
 
 QUESTION:
 
@@ -739,56 +823,42 @@ GENERATED ANSWER:
 
 VERIFICATION RULES:
 
-1. Evaluate PDF-specific claims ONLY against the
-   provided PDF context.
+1. Evaluate PDF-specific claims only against the
+   supplied PDF context.
 
-2. Determine whether the answer accurately represents
-   what the PDF states, explains, lists, or omits.
+2. Do not assume that a topic is explained merely
+   because its name appears in the PDF.
 
 3. A claim that the PDF does not provide a detail
    may be supported if the supplied context reasonably
    establishes that the detail is absent.
 
 4. General knowledge is not automatically unsupported
-   if it is clearly labeled as general knowledge and
-   is not presented as a PDF fact.
+   if it is clearly labeled and not presented as PDF fact.
 
-5. If the answer mixes supported PDF information
-   with clearly separated general knowledge,
-   use the status "mixed_sources".
+5. If the answer contains supported PDF information
+   and clearly labeled general knowledge, use
+   "mixed_sources".
 
-6. If all substantive claims are directly supported
-   by the PDF and no external explanation is included,
-   use "likely_supported".
+6. If all substantive claims are supported by the PDF
+   and no external explanation is included, use
+   "likely_supported".
 
-7. If the answer includes an external explanation
-   but incorrectly claims that it comes from the PDF,
-   use "unsupported".
+7. If external information is falsely presented
+   as PDF content, use "unsupported".
 
-8. If document support is unclear or the retrieved
-   context is insufficient to verify the claims,
-   use "needs_review".
+8. If support cannot be established, use
+   "needs_review".
 
 9. Do not mark accurate paraphrases as unsupported.
 
-10. Do not use outside knowledge to verify claims
-    as being present in the PDF.
-
-11. Identify unsupported claims and explain why.
-
-12. Suggest corrections only when needed.
-
-13. Keep the verification message short and clear.
-
-14. Return ONLY valid JSON.
-
-15. Do not include markdown fences.
+10. Return only valid JSON.
 
 JSON FORMAT:
 
 {{
-    "status": "mixed_sources",
-    "message": "PDF claims are supported, while additional explanation is clearly labeled as general knowledge.",
+    "status": "needs_review",
+    "message": "Short verification explanation.",
     "unsupported_claims": [],
     "corrections": []
 }}
@@ -926,6 +996,47 @@ needs_review
                     }
                 )
 
+        # ---------------------------------------------
+        # 4. DETERMINISTIC MIXED-SOURCE CORRECTION
+        # ---------------------------------------------
+
+        if (
+            has_pdf_context
+            and has_general_knowledge
+            and status == "unsupported"
+            and not valid_claims
+        ):
+
+            status = "mixed_sources"
+
+            message = (
+                "The answer includes PDF-related information "
+                "and clearly labeled general knowledge. "
+                "No unsupported claims were identified "
+                "by the verifier."
+            )
+
+        # ---------------------------------------------
+        # 5. DETECT MIXED SOURCES FROM VERIFIED STATUS
+        # ---------------------------------------------
+
+        if (
+            has_pdf_context
+            and has_general_knowledge
+            and status == "likely_supported"
+        ):
+
+            status = "mixed_sources"
+
+            message = (
+                "The answer contains PDF-related information "
+                "and clearly labeled general knowledge."
+            )
+
+        # ---------------------------------------------
+        # 6. RETURN VERIFIED RESULT
+        # ---------------------------------------------
+
         return {
             "status": status,
             "warning": status in [
@@ -935,7 +1046,7 @@ needs_review
             "message": message,
             "unsupported_claims": valid_claims,
             "corrections": valid_corrections,
-            "verification_method": "ai_verifier"
+            "verification_method": "ai_verifier_with_rules"
         }
 
     except Exception as e:
@@ -943,6 +1054,28 @@ needs_review
         print(
             f"Grounding verification failed: {e}"
         )
+
+        # ---------------------------------------------
+        # 7. SAFE FALLBACK
+        # ---------------------------------------------
+
+        if (
+            has_pdf_context
+            and has_general_knowledge
+        ):
+
+            return {
+                "status": "mixed_sources",
+                "warning": False,
+                "message": (
+                    "The answer combines PDF-related information "
+                    "with clearly labeled general knowledge. "
+                    "Automatic claim verification was unavailable."
+                ),
+                "unsupported_claims": [],
+                "corrections": [],
+                "verification_method": "deterministic_fallback"
+            }
 
         return {
             "status": "needs_review",
