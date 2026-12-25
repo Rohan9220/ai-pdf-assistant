@@ -44,7 +44,11 @@ from backend.generation import (
 # INITIALIZE APP
 # =====================================================
 
-app = FastAPI()
+app = FastAPI(
+    title="AI PDF Assistant API",
+    description="AI-powered PDF assistant with RAG and multi-document chat",
+    version="1.0.0"
+)
 
 
 # =====================================================
@@ -79,16 +83,28 @@ async def handle_ai_runtime_error(request: Request, exc: RuntimeError):
 
 
 # =====================================================
-# INITIALIZE DATABASE
+# DATABASE STARTUP INITIALIZATION
 # =====================================================
 
-initialize_database()
+@app.on_event("startup")
+def startup_initialize_database():
 
-# =====================================================
-# BACKFILL CHAT DOCUMENT LINKS
-# =====================================================
+    print(
+        "STARTUP: Beginning PostgreSQL initialization...",
+        flush=True
+    )
 
-def backfill_chat_documents():
+    initialize_database()
+
+    print(
+        "STARTUP: PostgreSQL initialization completed.",
+        flush=True
+    )
+
+    print(
+        "STARTUP: Beginning chat-document backfill...",
+        flush=True
+    )
 
     conn = get_connection()
 
@@ -98,20 +114,41 @@ def backfill_chat_documents():
 
         cursor.execute("""
             INSERT INTO chat_documents
-            (chat_id, document_id)
+            (
+                chat_id,
+                document_id
+            )
 
-            SELECT chat_id, document_id
+            SELECT
+                chat_id,
+                document_id
+
             FROM chats
-            ON CONFLICT (chat_id, document_id) DO NOTHING
+
+            ON CONFLICT (chat_id, document_id)
+            DO NOTHING
         """)
 
         conn.commit()
 
+    except Exception:
+
+        conn.rollback()
+        raise
+
     finally:
+
         conn.close()
 
+    print(
+        "STARTUP: Chat-document backfill completed.",
+        flush=True
+    )
 
-backfill_chat_documents()
+    print(
+        "STARTUP: AI PDF Assistant initialization complete.",
+        flush=True
+    )
 
 
 # =====================================================
@@ -195,6 +232,7 @@ async def upload_pdf(file: UploadFile = File(...)):
         contents = await file.read()
 
         if not contents:
+
             raise HTTPException(
                 status_code=400,
                 detail="The uploaded PDF is empty."
@@ -206,6 +244,7 @@ async def upload_pdf(file: UploadFile = File(...)):
             suffix=".pdf",
             delete=False
         ) as temp_pdf:
+
             temp_pdf.write(contents)
             temp_pdf_path = temp_pdf.name
 
@@ -282,17 +321,23 @@ async def upload_pdf(file: UploadFile = File(...)):
         }
 
     except HTTPException:
+
         raise
 
     except Exception as e:
 
         if conn:
+
             conn.rollback()
 
         if storage_path:
+
             try:
+
                 delete_pdf_from_storage(storage_path)
+
             except Exception:
+
                 pass
 
         raise HTTPException(
@@ -303,9 +348,11 @@ async def upload_pdf(file: UploadFile = File(...)):
     finally:
 
         if conn:
+
             conn.close()
 
         if temp_pdf_path and os.path.exists(temp_pdf_path):
+
             os.remove(temp_pdf_path)
 
 
@@ -341,7 +388,11 @@ def create_chat(document_id: str):
 
         cursor.execute("""
             INSERT INTO chats
-            (chat_id, document_id, title)
+            (
+                chat_id,
+                document_id,
+                title
+            )
             VALUES (%s, %s, %s)
         """, (
             chat_id,
@@ -351,9 +402,13 @@ def create_chat(document_id: str):
 
         cursor.execute("""
             INSERT INTO chat_documents
-            (chat_id, document_id)
+            (
+                chat_id,
+                document_id
+            )
             VALUES (%s, %s)
-            ON CONFLICT (chat_id, document_id) DO NOTHING
+            ON CONFLICT (chat_id, document_id)
+            DO NOTHING
         """, (
             chat_id,
             document_id
@@ -368,6 +423,7 @@ def create_chat(document_id: str):
         }
 
     finally:
+
         conn.close()
 
 
@@ -419,7 +475,11 @@ def create_multi_document_chat(data: MultiDocumentChat):
 
         cursor.execute("""
             INSERT INTO chats
-            (chat_id, document_id, title)
+            (
+                chat_id,
+                document_id,
+                title
+            )
             VALUES (%s, %s, %s)
         """, (
             chat_id,
@@ -431,7 +491,10 @@ def create_multi_document_chat(data: MultiDocumentChat):
 
             cursor.execute("""
                 INSERT INTO chat_documents
-                (chat_id, document_id)
+                (
+                    chat_id,
+                    document_id
+                )
                 VALUES (%s, %s)
             """, (
                 chat_id,
@@ -447,6 +510,7 @@ def create_multi_document_chat(data: MultiDocumentChat):
         }
 
     finally:
+
         conn.close()
 
 
@@ -480,7 +544,10 @@ def get_chats(document_id: str):
 
             WHERE cd.document_id = %s
 
-            GROUP BY c.chat_id
+            GROUP BY
+                c.chat_id,
+                c.document_id,
+                c.title
 
             ORDER BY c.chat_id DESC
         """, (document_id,))
@@ -495,6 +562,7 @@ def get_chats(document_id: str):
         }
 
     finally:
+
         conn.close()
 
 
@@ -540,33 +608,40 @@ def get_chat(chat_id: str):
         primary_id = chat["document_id"]
 
         if primary_id in document_ids:
+
             document_ids.remove(primary_id)
 
         document_ids.insert(0, primary_id)
 
-        placeholders = ",".join(
-            "%s" for _ in document_ids
-        )
+        if document_ids:
 
-        cursor.execute(
-            f"""
-            SELECT
-                document_id,
-                filename,
-                total_pages,
-                total_chunks
+            placeholders = ",".join(
+                "%s" for _ in document_ids
+            )
 
-            FROM documents
+            cursor.execute(
+                f"""
+                SELECT
+                    document_id,
+                    filename,
+                    total_pages,
+                    total_chunks
 
-            WHERE document_id IN ({placeholders})
-            """,
-            document_ids
-        )
+                FROM documents
 
-        linked_documents = [
-            dict(row)
-            for row in cursor.fetchall()
-        ]
+                WHERE document_id IN ({placeholders})
+                """,
+                document_ids
+            )
+
+            linked_documents = [
+                dict(row)
+                for row in cursor.fetchall()
+            ]
+
+        else:
+
+            linked_documents = []
 
         cursor.execute("""
             SELECT
@@ -618,6 +693,7 @@ def get_chat(chat_id: str):
         }
 
     finally:
+
         conn.close()
 
 
@@ -713,6 +789,7 @@ def ask_question(data: Question):
         ]
 
     finally:
+
         conn.close()
 
     try:
@@ -737,7 +814,12 @@ def ask_question(data: Question):
 
             cursor.execute("""
                 INSERT INTO messages
-                (chat_id, role, content, sources)
+                (
+                    chat_id,
+                    role,
+                    content,
+                    sources
+                )
                 VALUES (%s, %s, %s, %s)
             """, (
                 data.chat_id,
@@ -781,6 +863,7 @@ def ask_question(data: Question):
             conn.commit()
 
         finally:
+
             conn.close()
 
         return {
@@ -792,6 +875,7 @@ def ask_question(data: Question):
         }
 
     except HTTPException:
+
         raise
 
     except RuntimeError as e:
@@ -866,6 +950,7 @@ def clear_chat_history(chat_id: str):
         }
 
     finally:
+
         conn.close()
 
 
@@ -918,6 +1003,7 @@ def rename_chat(chat_id: str, data: RenameChat):
         }
 
     finally:
+
         conn.close()
 
 
@@ -955,6 +1041,7 @@ def delete_chat(chat_id: str):
         }
 
     finally:
+
         conn.close()
 
 
@@ -987,6 +1074,7 @@ def get_documents():
         }
 
     finally:
+
         conn.close()
 
 
@@ -1012,6 +1100,7 @@ def get_document_file(document_id: str):
         document = cursor.fetchone()
 
     finally:
+
         conn.close()
 
     if not document:
@@ -1024,14 +1113,18 @@ def get_document_file(document_id: str):
     storage_path = document["filepath"]
 
     if not storage_path:
+
         raise HTTPException(
             status_code=404,
             detail="Original PDF is not stored for this document."
         )
 
     try:
+
         pdf_bytes = download_pdf_from_storage(storage_path)
+
     except Exception:
+
         raise HTTPException(
             status_code=404,
             detail="Original PDF could not be found in cloud storage."
@@ -1041,7 +1134,9 @@ def get_document_file(document_id: str):
         io.BytesIO(pdf_bytes),
         media_type="application/pdf",
         headers={
-            "Content-Disposition": f'inline; filename="{document["filename"]}"'
+            "Content-Disposition": (
+                f'inline; filename="{document["filename"]}"'
+            )
         }
     )
 
@@ -1077,6 +1172,7 @@ def get_document(document_id: str):
         return dict(document)
 
     finally:
+
         conn.close()
 
 
@@ -1120,13 +1216,17 @@ def delete_document(document_id: str):
         conn.commit()
 
     finally:
+
         conn.close()
 
     if storage_path:
+
         try:
+
             delete_pdf_from_storage(storage_path)
+
         except Exception as e:
-            # Database deletion succeeded; report that cloud cleanup failed.
+
             raise HTTPException(
                 status_code=500,
                 detail=(
@@ -1198,6 +1298,7 @@ def generate_summary(document_id: str):
         }
 
     except HTTPException:
+
         raise
 
     except Exception as e:
@@ -1208,11 +1309,12 @@ def generate_summary(document_id: str):
         )
 
     finally:
+
         conn.close()
 
 
 # =====================================================
-# 15. GENERATE SUGGESTED QUESTIONS - INITIAL
+# 15. GET SUGGESTED QUESTIONS
 # =====================================================
 
 @app.get("/documents/{document_id}/suggested-questions")
@@ -1286,6 +1388,7 @@ def get_suggested_questions(document_id: str):
         }
 
     except HTTPException:
+
         raise
 
     except Exception as e:
@@ -1296,11 +1399,12 @@ def get_suggested_questions(document_id: str):
         )
 
     finally:
+
         conn.close()
 
 
 # =====================================================
-# 16. REGENERATE SUGGESTED QUESTIONS - POST
+# 16. REGENERATE SUGGESTED QUESTIONS
 # =====================================================
 
 @app.post("/documents/{document_id}/suggested-questions")
@@ -1378,6 +1482,7 @@ def regenerate_suggested_questions(
         }
 
     except HTTPException:
+
         raise
 
     except Exception as e:
@@ -1388,6 +1493,7 @@ def regenerate_suggested_questions(
         )
 
     finally:
+
         conn.close()
 
 
@@ -1483,6 +1589,7 @@ def ask_question_stream(data: Question):
         ]
 
     finally:
+
         conn.close()
 
     def stream_response():
@@ -1555,7 +1662,12 @@ def ask_question_stream(data: Question):
 
                         cursor.execute("""
                             INSERT INTO messages
-                            (chat_id, role, content, sources)
+                            (
+                                chat_id,
+                                role,
+                                content,
+                                sources
+                            )
                             VALUES (%s, %s, %s, %s)
                         """, (
                             data.chat_id,
@@ -1602,6 +1714,7 @@ def ask_question_stream(data: Question):
                         conn.commit()
 
                     finally:
+
                         conn.close()
 
                     yield (
@@ -1700,6 +1813,7 @@ def submit_answer_feedback(data: AnswerFeedbackRequest):
             )
 
     finally:
+
         conn.close()
 
     try:
