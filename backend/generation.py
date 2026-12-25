@@ -183,8 +183,165 @@ def format_history(history=None):
 # =====================================================
 # 7. ANSWER PROMPT CREATION — IMPROVED RAG
 # =====================================================
+# =====================================================
+# 7. ANSWER PROMPT CREATION — STRICT PDF GROUNDING
+# =====================================================
 
 def create_answer_prompt(question, context, history=None):
+
+    conversation_history = format_history(history)
+
+    # Detect questions that explicitly ask what the PDF contains.
+    strict_pdf_patterns = [
+        r"\bmentioned\s+in\s+(the\s+)?(pdf|document)\b",
+        r"\blisted\s+in\s+(the\s+)?(pdf|document)\b",
+        r"\bstated\s+in\s+(the\s+)?(pdf|document)\b",
+        r"\bprovided\s+in\s+(the\s+)?(pdf|document)\b",
+        r"\bdescribed\s+in\s+(the\s+)?(pdf|document)\b",
+        r"\baccording\s+to\s+(the\s+)?(pdf|document)\b",
+        r"\bwhat\s+does\s+the\s+(pdf|document)\s+say\b",
+        r"\bwhat\s+are\s+the\s+.*\b(in|from)\s+(the\s+)?(pdf|document)\b",
+        r"\bfrom\s+the\s+(pdf|document)\b"
+    ]
+
+    strict_pdf_mode = any(
+        re.search(pattern, question, re.IGNORECASE)
+        for pattern in strict_pdf_patterns
+    )
+
+    if strict_pdf_mode:
+
+        answering_mode = """
+STRICT PDF-ONLY MODE:
+
+The user explicitly asks about information contained
+in the PDF.
+
+Follow these rules:
+
+1. Answer ONLY using information explicitly supported
+   by the retrieved PDF context.
+
+2. Do not add general knowledge, external explanations,
+   examples, classifications, or assumptions.
+
+3. If the user asks for five types but the context
+   does not list five types, clearly state that the
+   PDF does not provide those five types.
+
+4. Never invent missing information to satisfy
+   a requested number of points.
+
+5. If the PDF mentions a topic but does not explain it,
+   state exactly that.
+
+6. If only partial information is available,
+   provide the supported information and identify
+   what is missing.
+
+7. Do not use previous AI-generated answers as
+   evidence of PDF content.
+
+8. Keep the answer concise and directly relevant.
+
+9. Do not provide a general explanation unless
+   the user explicitly requests one.
+
+10. Never claim that information is present in the
+    PDF unless the retrieved context supports it.
+"""
+
+    else:
+
+        answering_mode = """
+NORMAL EDUCATIONAL MODE:
+
+The user is asking a general or conceptual question.
+
+Follow these rules:
+
+1. First identify what information is available
+   in the retrieved PDF context.
+
+2. If the PDF directly answers the question,
+   answer using the document information.
+
+3. If the PDF provides partial information,
+   explain what is available and identify
+   the missing details.
+
+4. If the PDF mentions a topic but does not explain it,
+   provide the document-specific information first.
+
+5. You may then provide a useful general explanation
+   using your own knowledge.
+
+6. Clearly label additional information as:
+
+   "General explanation (not explicitly stated in the PDF):"
+
+7. Never present general knowledge as a PDF fact.
+
+8. If the retrieved context is unrelated,
+   explain that the requested information was not
+   found in the retrieved PDF context.
+
+9. Use simple, clear, educational language.
+
+10. Answer the actual question directly.
+
+11. Use examples and bullet points when helpful.
+
+12. Never use previous AI-generated answers as
+    verified PDF evidence.
+"""
+
+    prompt = f"""
+You are an intelligent AI PDF Assistant.
+
+Your responsibility is to provide accurate,
+transparent, and helpful answers using retrieved
+PDF information and clearly separated general knowledge
+when appropriate.
+
+ANSWERING MODE:
+
+{answering_mode}
+
+IMPORTANT SOURCE RULES:
+
+1. The retrieved PDF context is the evidence
+   for document-specific claims.
+
+2. Do not assume that a topic is explained merely
+   because its name appears in the PDF.
+
+3. Distinguish between:
+   - Topic mentioned
+   - Topic partially explained
+   - Topic fully explained
+
+4. Never fabricate document content.
+
+5. Conversation history may help resolve follow-up
+   questions but is not a source of verified facts.
+
+CONVERSATION HISTORY:
+
+{conversation_history}
+
+RETRIEVED PDF CONTEXT:
+
+{context}
+
+USER QUESTION:
+
+{question}
+
+ANSWER:
+"""
+
+    return prompt
 
     conversation_history = format_history(history)
 
