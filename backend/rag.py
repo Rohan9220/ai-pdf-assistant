@@ -1,4 +1,3 @@
-
 from backend.retrieval import search_chunks
 from backend.generation import (
     generate_answer,
@@ -49,7 +48,7 @@ def normalize_text(text):
 
 def extract_question_keywords(question):
     """
-    Extract meaningful topic keywords from a question.
+    Extract meaningful keywords from the question.
     """
 
     stop_words = {
@@ -81,11 +80,11 @@ def extract_question_keywords(question):
 
 def detect_topic_match(question, results):
     """
-    Detect whether the question's key topic is
-    explicitly mentioned in retrieved chunks.
+    Detect whether the question topic appears
+    explicitly in retrieved document chunks.
     """
 
-    if not results:
+    if not results or not question:
         return False
 
     question_keywords = extract_question_keywords(
@@ -123,14 +122,19 @@ def detect_topic_match(question, results):
 
 def evaluate_retrieval(results, question=None):
     """
-    Evaluate retrieval relevance.
+    Improved retrieval evaluation.
 
     Considers:
-    - Average hybrid retrieval score
+    - Average retrieval score
     - Highest retrieval score
-    - Explicit topic keyword match
+    - Explicit topic match
+    - Number of relevant chunks
 
-    Does not artificially inflate similarity scores.
+    Does not artificially increase similarity scores.
+
+    Important:
+    Topic presence alone does not mean that the
+    document contains detailed supporting information.
     """
 
     if not results:
@@ -138,11 +142,18 @@ def evaluate_retrieval(results, question=None):
         return {
             "quality": "weak",
             "average_score": 0.0,
+            "highest_score": 0.0,
             "confidence": "low",
             "topic_found": False,
             "context_level": "none",
-            "message": "No relevant document content was retrieved."
+            "message": (
+                "No relevant document content was retrieved."
+            )
         }
+
+    # -------------------------------------------------
+    # RETRIEVAL SCORES
+    # -------------------------------------------------
 
     scores = [
         float(result.get("score", 0.0))
@@ -153,49 +164,52 @@ def evaluate_retrieval(results, question=None):
 
     highest_score = max(scores)
 
+    relevant_chunks = sum(
+        1 for score in scores
+        if score >= 0.45
+    )
+
     topic_found = detect_topic_match(
         question,
         results
     ) if question else False
 
     # -------------------------------------------------
-    # QUALITY BASED ON RETRIEVAL SCORES
+    # QUALITY EVALUATION
     # -------------------------------------------------
 
-    if average_score >= 0.75:
+    # Strong:
+    # Multiple chunks have high relevance.
+
+    if (
+        average_score >= 0.75
+        and relevant_chunks >= 2
+    ):
 
         quality = "strong"
         confidence = "high"
 
-    elif average_score >= 0.60:
+        context_level = "detailed_context"
+
+        message = (
+            "Multiple highly relevant document chunks "
+            "were retrieved."
+        )
+
+    # Good:
+    # Average score is good, or the top chunk
+    # is highly relevant and another chunk supports it.
+
+    elif (
+        average_score >= 0.60
+        or (
+            highest_score >= 0.70
+            and relevant_chunks >= 2
+        )
+    ):
 
         quality = "good"
         confidence = "high"
-
-    elif average_score >= 0.45:
-
-        quality = "moderate"
-        confidence = "medium"
-
-    else:
-
-        quality = "weak"
-        confidence = "low"
-
-    # -------------------------------------------------
-    # CONTEXT LEVEL
-    # -------------------------------------------------
-
-    if topic_found and average_score < 0.60:
-
-        context_level = "topic_found"
-
-        message = (
-            "The topic appears in the document, "
-            "but detailed supporting information may be limited."
-        )
-
-    elif average_score >= 0.60:
 
         context_level = "relevant_context"
 
@@ -203,22 +217,74 @@ def evaluate_retrieval(results, question=None):
             "Relevant document information was retrieved."
         )
 
+    # Moderate:
+    # The top chunk is relevant, but overall context
+    # may be limited.
+
+    elif (
+        highest_score >= 0.50
+        or (
+            topic_found
+            and highest_score >= 0.35
+        )
+    ):
+
+        quality = "moderate"
+        confidence = "medium"
+
+        if topic_found:
+
+            context_level = "topic_found"
+
+            message = (
+                "The topic appears in the document, "
+                "but detailed supporting information "
+                "may be limited."
+            )
+
+        else:
+
+            context_level = "partial_context"
+
+            message = (
+                "Some relevant information was retrieved, "
+                "but the supporting context is limited."
+            )
+
+    # Weak:
+    # Neither the top chunk nor overall context
+    # provides enough evidence.
+
     else:
+
+        quality = "weak"
+        confidence = "low"
 
         context_level = "limited_context"
 
         message = (
-            "Some potentially relevant content was retrieved, "
-            "but the match is weak."
+            "The retrieved content has a weak match "
+            "with the question. Verify the answer carefully."
         )
+
+    # -------------------------------------------------
+    # FINAL EVALUATION
+    # -------------------------------------------------
 
     return {
         "quality": quality,
-        "average_score": round(average_score, 3),
+        "average_score": round(
+            average_score,
+            3
+        ),
+        "highest_score": round(
+            highest_score,
+            3
+        ),
         "confidence": confidence,
-        "highest_score": round(highest_score, 3),
         "topic_found": topic_found,
         "context_level": context_level,
+        "relevant_chunks": relevant_chunks,
         "message": message
     }
 
@@ -329,7 +395,12 @@ def retrieve_context(
 
     print(
         "Highest Similarity:",
-        evaluation.get("highest_score", 0.0)
+        evaluation["highest_score"]
+    )
+
+    print(
+        "Relevant Chunks:",
+        evaluation["relevant_chunks"]
     )
 
     print(
@@ -457,7 +528,7 @@ def ask_pdf_question_stream(
     quality   -> retrieval evaluation
     answer    -> generated answer text
     sources   -> retrieved PDF chunks
-    grounding -> AI answer support verification
+    grounding -> answer support verification
     done      -> stream completion
     """
 
