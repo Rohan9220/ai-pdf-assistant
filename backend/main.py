@@ -1,12 +1,20 @@
 import os
 import json
 import uuid
+import tempfile
+import io
 import numpy as np
 
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
-from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+
+from backend.storage import (
+    upload_pdf_to_storage,
+    download_pdf_from_storage,
+    delete_pdf_from_storage
+)
 
 from backend.database import (
     get_connection,
@@ -76,49 +84,6 @@ async def handle_ai_runtime_error(request: Request, exc: RuntimeError):
 
 initialize_database()
 
-DOCUMENTS_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(__file__)),
-    "documents"
-)
-
-os.makedirs(DOCUMENTS_DIR, exist_ok=True)
-
-
-# =====================================================
-# DATABASE MIGRATION
-# =====================================================
-
-def ensure_document_file_column():
-
-    conn = get_connection()
-
-    try:
-
-        cursor = conn.cursor()
-
-        columns = [
-            row["name"]
-            for row in cursor.execute(
-                "PRAGMA table_info(documents)"
-            ).fetchall()
-        ]
-
-        if "filepath" not in columns:
-
-            cursor.execute("""
-                ALTER TABLE documents
-                ADD COLUMN filepath TEXT
-            """)
-
-            conn.commit()
-
-    finally:
-        conn.close()
-
-
-ensure_document_file_column()
-
-
 # =====================================================
 # BACKFILL CHAT DOCUMENT LINKS
 # =====================================================
@@ -132,11 +97,12 @@ def backfill_chat_documents():
         cursor = conn.cursor()
 
         cursor.execute("""
-            INSERT OR IGNORE INTO chat_documents
+            INSERT INTO chat_documents
             (chat_id, document_id)
 
             SELECT chat_id, document_id
             FROM chats
+            ON CONFLICT (chat_id, document_id) DO NOTHING
         """)
 
         conn.commit()
@@ -154,7 +120,10 @@ backfill_chat_documents()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=[
+        "http://localhost:5173",
+        "https://ai-pdf-assistant-sigma.vercel.app"
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -218,23 +187,29 @@ async def upload_pdf(file: UploadFile = File(...)):
         )
 
     conn = None
-    saved_pdf_path = None
+    temp_pdf_path = None
+    storage_path = None
 
     try:
 
         contents = await file.read()
 
+        if not contents:
+            raise HTTPException(
+                status_code=400,
+                detail="The uploaded PDF is empty."
+            )
+
         document_id = str(uuid.uuid4())
 
-        saved_pdf_path = os.path.join(
-            DOCUMENTS_DIR,
-            f"{document_id}.pdf"
-        )
+        with tempfile.NamedTemporaryFile(
+            suffix=".pdf",
+            delete=False
+        ) as temp_pdf:
+            temp_pdf.write(contents)
+            temp_pdf_path = temp_pdf.name
 
-        with open(saved_pdf_path, "wb") as saved_file:
-            saved_file.write(contents)
-
-        pages = extract_pdf_content(saved_pdf_path)
+        pages = extract_pdf_content(temp_pdf_path)
 
         chunks = chunk_text(pages)
 
@@ -246,6 +221,11 @@ async def upload_pdf(file: UploadFile = File(...)):
             )
 
         embeddings = create_vector_store(chunks)
+
+        storage_path = upload_pdf_to_storage(
+            temp_pdf_path,
+            document_id
+        )
 
         conn = get_connection()
 
@@ -260,13 +240,13 @@ async def upload_pdf(file: UploadFile = File(...)):
                 total_chunks,
                 filepath
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s, %s)
         """, (
             document_id,
             file.filename,
             len(pages),
             len(chunks),
-            saved_pdf_path
+            storage_path
         ))
 
         chunk_data = []
@@ -288,7 +268,7 @@ async def upload_pdf(file: UploadFile = File(...)):
                 text,
                 embedding
             )
-            VALUES (?, ?, ?, ?)
+            VALUES (%s, %s, %s, %s)
         """, chunk_data)
 
         conn.commit()
@@ -309,6 +289,12 @@ async def upload_pdf(file: UploadFile = File(...)):
         if conn:
             conn.rollback()
 
+        if storage_path:
+            try:
+                delete_pdf_from_storage(storage_path)
+            except Exception:
+                pass
+
         raise HTTPException(
             status_code=500,
             detail=str(e)
@@ -318,6 +304,9 @@ async def upload_pdf(file: UploadFile = File(...)):
 
         if conn:
             conn.close()
+
+        if temp_pdf_path and os.path.exists(temp_pdf_path):
+            os.remove(temp_pdf_path)
 
 
 # =====================================================
@@ -336,7 +325,7 @@ def create_chat(document_id: str):
         cursor.execute("""
             SELECT document_id
             FROM documents
-            WHERE document_id = ?
+            WHERE document_id = %s
         """, (document_id,))
 
         document = cursor.fetchone()
@@ -353,7 +342,7 @@ def create_chat(document_id: str):
         cursor.execute("""
             INSERT INTO chats
             (chat_id, document_id, title)
-            VALUES (?, ?, ?)
+            VALUES (%s, %s, %s)
         """, (
             chat_id,
             document_id,
@@ -361,9 +350,10 @@ def create_chat(document_id: str):
         ))
 
         cursor.execute("""
-            INSERT OR IGNORE INTO chat_documents
+            INSERT INTO chat_documents
             (chat_id, document_id)
-            VALUES (?, ?)
+            VALUES (%s, %s)
+            ON CONFLICT (chat_id, document_id) DO NOTHING
         """, (
             chat_id,
             document_id
@@ -404,7 +394,7 @@ def create_multi_document_chat(data: MultiDocumentChat):
         cursor = conn.cursor()
 
         placeholders = ",".join(
-            "?" for _ in document_ids
+            "%s" for _ in document_ids
         )
 
         cursor.execute(
@@ -430,7 +420,7 @@ def create_multi_document_chat(data: MultiDocumentChat):
         cursor.execute("""
             INSERT INTO chats
             (chat_id, document_id, title)
-            VALUES (?, ?, ?)
+            VALUES (%s, %s, %s)
         """, (
             chat_id,
             document_ids[0],
@@ -442,7 +432,7 @@ def create_multi_document_chat(data: MultiDocumentChat):
             cursor.execute("""
                 INSERT INTO chat_documents
                 (chat_id, document_id)
-                VALUES (?, ?)
+                VALUES (%s, %s)
             """, (
                 chat_id,
                 document_id
@@ -488,11 +478,11 @@ def get_chats(document_id: str):
             LEFT JOIN messages m
             ON c.chat_id = m.chat_id
 
-            WHERE cd.document_id = ?
+            WHERE cd.document_id = %s
 
             GROUP BY c.chat_id
 
-            ORDER BY c.rowid DESC
+            ORDER BY c.chat_id DESC
         """, (document_id,))
 
         chats = [
@@ -524,7 +514,7 @@ def get_chat(chat_id: str):
         cursor.execute("""
             SELECT *
             FROM chats
-            WHERE chat_id = ?
+            WHERE chat_id = %s
         """, (chat_id,))
 
         chat = cursor.fetchone()
@@ -539,7 +529,7 @@ def get_chat(chat_id: str):
         cursor.execute("""
             SELECT document_id
             FROM chat_documents
-            WHERE chat_id = ?
+            WHERE chat_id = %s
         """, (chat_id,))
 
         document_ids = [
@@ -555,7 +545,7 @@ def get_chat(chat_id: str):
         document_ids.insert(0, primary_id)
 
         placeholders = ",".join(
-            "?" for _ in document_ids
+            "%s" for _ in document_ids
         )
 
         cursor.execute(
@@ -593,7 +583,7 @@ def get_chat(chat_id: str):
             LEFT JOIN answer_feedback f
             ON f.message_id = m.id
 
-            WHERE m.chat_id = ?
+            WHERE m.chat_id = %s
 
             ORDER BY m.id
         """, (chat_id,))
@@ -647,7 +637,7 @@ def ask_question(data: Question):
         cursor.execute("""
             SELECT chat_id
             FROM chats
-            WHERE chat_id = ?
+            WHERE chat_id = %s
         """, (data.chat_id,))
 
         chat = cursor.fetchone()
@@ -675,7 +665,7 @@ def ask_question(data: Question):
             JOIN chat_documents cd
             ON cd.document_id = c.document_id
 
-            WHERE cd.chat_id = ?
+            WHERE cd.chat_id = %s
 
             ORDER BY c.id
         """, (data.chat_id,))
@@ -710,7 +700,7 @@ def ask_question(data: Question):
         cursor.execute("""
             SELECT role, content
             FROM messages
-            WHERE chat_id = ?
+            WHERE chat_id = %s
             ORDER BY id
         """, (data.chat_id,))
 
@@ -748,7 +738,7 @@ def ask_question(data: Question):
             cursor.execute("""
                 INSERT INTO messages
                 (chat_id, role, content, sources)
-                VALUES (?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s)
             """, (
                 data.chat_id,
                 "user",
@@ -766,7 +756,7 @@ def ask_question(data: Question):
                     retrieval_quality,
                     grounding
                 )
-                VALUES (?, ?, ?, ?, ?, ?)
+                VALUES (%s, %s, %s, %s, %s, %s)
             """, (
                 data.chat_id,
                 "assistant",
@@ -780,8 +770,8 @@ def ask_question(data: Question):
 
             cursor.execute("""
                 UPDATE chats
-                SET title = ?
-                WHERE chat_id = ?
+                SET title = %s
+                WHERE chat_id = %s
                 AND title = 'New Chat'
             """, (
                 data.question[:40],
@@ -848,7 +838,7 @@ def clear_chat_history(chat_id: str):
         cursor.execute("""
             SELECT chat_id
             FROM chats
-            WHERE chat_id = ?
+            WHERE chat_id = %s
         """, (chat_id,))
 
         if not cursor.fetchone():
@@ -860,13 +850,13 @@ def clear_chat_history(chat_id: str):
 
         cursor.execute("""
             DELETE FROM messages
-            WHERE chat_id = ?
+            WHERE chat_id = %s
         """, (chat_id,))
 
         cursor.execute("""
             UPDATE chats
             SET title = 'New Chat'
-            WHERE chat_id = ?
+            WHERE chat_id = %s
         """, (chat_id,))
 
         conn.commit()
@@ -903,8 +893,8 @@ def rename_chat(chat_id: str, data: RenameChat):
 
         cursor.execute("""
             UPDATE chats
-            SET title = ?
-            WHERE chat_id = ?
+            SET title = %s
+            WHERE chat_id = %s
         """, (
             title,
             chat_id
@@ -946,7 +936,7 @@ def delete_chat(chat_id: str):
 
         cursor.execute("""
             DELETE FROM chats
-            WHERE chat_id = ?
+            WHERE chat_id = %s
         """, (chat_id,))
 
         deleted = cursor.rowcount
@@ -984,7 +974,7 @@ def get_documents():
         cursor.execute("""
             SELECT *
             FROM documents
-            ORDER BY rowid DESC
+            ORDER BY document_id DESC
         """)
 
         documents = [
@@ -1016,7 +1006,7 @@ def get_document_file(document_id: str):
         cursor.execute("""
             SELECT filename, filepath
             FROM documents
-            WHERE document_id = ?
+            WHERE document_id = %s
         """, (document_id,))
 
         document = cursor.fetchone()
@@ -1031,23 +1021,28 @@ def get_document_file(document_id: str):
             detail="Document not found."
         )
 
-    filepath = document["filepath"]
+    storage_path = document["filepath"]
 
-    if not filepath or not os.path.isfile(filepath):
-
+    if not storage_path:
         raise HTTPException(
             status_code=404,
-            detail=(
-                "Original PDF is not stored. Upload this PDF again "
-                "to enable page links."
-            )
+            detail="Original PDF is not stored for this document."
         )
 
-    return FileResponse(
-        path=filepath,
+    try:
+        pdf_bytes = download_pdf_from_storage(storage_path)
+    except Exception:
+        raise HTTPException(
+            status_code=404,
+            detail="Original PDF could not be found in cloud storage."
+        )
+
+    return StreamingResponse(
+        io.BytesIO(pdf_bytes),
         media_type="application/pdf",
-        filename=os.path.basename(filepath),
-        content_disposition_type="inline"
+        headers={
+            "Content-Disposition": f'inline; filename="{document["filename"]}"'
+        }
     )
 
 
@@ -1067,7 +1062,7 @@ def get_document(document_id: str):
         cursor.execute("""
             SELECT *
             FROM documents
-            WHERE document_id = ?
+            WHERE document_id = %s
         """, (document_id,))
 
         document = cursor.fetchone()
@@ -1094,7 +1089,7 @@ def delete_document(document_id: str):
 
     conn = get_connection()
 
-    filepath = None
+    storage_path = None
 
     try:
 
@@ -1103,7 +1098,7 @@ def delete_document(document_id: str):
         cursor.execute("""
             SELECT filepath
             FROM documents
-            WHERE document_id = ?
+            WHERE document_id = %s
         """, (document_id,))
 
         existing_document = cursor.fetchone()
@@ -1115,11 +1110,11 @@ def delete_document(document_id: str):
                 detail="Document not found."
             )
 
-        filepath = existing_document["filepath"]
+        storage_path = existing_document["filepath"]
 
         cursor.execute("""
             DELETE FROM documents
-            WHERE document_id = ?
+            WHERE document_id = %s
         """, (document_id,))
 
         conn.commit()
@@ -1127,15 +1122,18 @@ def delete_document(document_id: str):
     finally:
         conn.close()
 
-    if filepath:
-
+    if storage_path:
         try:
-
-            if os.path.isfile(filepath):
-                os.remove(filepath)
-
-        except OSError:
-            pass
+            delete_pdf_from_storage(storage_path)
+        except Exception as e:
+            # Database deletion succeeded; report that cloud cleanup failed.
+            raise HTTPException(
+                status_code=500,
+                detail=(
+                    "Document was deleted from the database, but its PDF "
+                    f"could not be removed from cloud storage: {e}"
+                )
+            )
 
     return {
         "message": "Document deleted successfully"
@@ -1158,7 +1156,7 @@ def generate_summary(document_id: str):
         cursor.execute("""
             SELECT filename
             FROM documents
-            WHERE document_id = ?
+            WHERE document_id = %s
         """, (document_id,))
 
         document = cursor.fetchone()
@@ -1173,7 +1171,7 @@ def generate_summary(document_id: str):
         cursor.execute("""
             SELECT text
             FROM chunks
-            WHERE document_id = ?
+            WHERE document_id = %s
             ORDER BY id
         """, (document_id,))
 
@@ -1229,7 +1227,7 @@ def get_suggested_questions(document_id: str):
         cursor.execute("""
             SELECT filename
             FROM documents
-            WHERE document_id = ?
+            WHERE document_id = %s
         """, (document_id,))
 
         document = cursor.fetchone()
@@ -1244,7 +1242,7 @@ def get_suggested_questions(document_id: str):
         cursor.execute("""
             SELECT text
             FROM chunks
-            WHERE document_id = ?
+            WHERE document_id = %s
             ORDER BY id
         """, (document_id,))
 
@@ -1320,7 +1318,7 @@ def regenerate_suggested_questions(
         cursor.execute("""
             SELECT filename
             FROM documents
-            WHERE document_id = ?
+            WHERE document_id = %s
         """, (document_id,))
 
         document = cursor.fetchone()
@@ -1335,7 +1333,7 @@ def regenerate_suggested_questions(
         cursor.execute("""
             SELECT text
             FROM chunks
-            WHERE document_id = ?
+            WHERE document_id = %s
             ORDER BY id
         """, (document_id,))
 
@@ -1409,7 +1407,7 @@ def ask_question_stream(data: Question):
         cursor.execute("""
             SELECT chat_id
             FROM chats
-            WHERE chat_id = ?
+            WHERE chat_id = %s
         """, (data.chat_id,))
 
         chat = cursor.fetchone()
@@ -1437,7 +1435,7 @@ def ask_question_stream(data: Question):
             JOIN chat_documents cd
             ON cd.document_id = c.document_id
 
-            WHERE cd.chat_id = ?
+            WHERE cd.chat_id = %s
 
             ORDER BY c.id
         """, (data.chat_id,))
@@ -1472,7 +1470,7 @@ def ask_question_stream(data: Question):
         cursor.execute("""
             SELECT role, content
             FROM messages
-            WHERE chat_id = ?
+            WHERE chat_id = %s
             ORDER BY id
         """, (data.chat_id,))
 
@@ -1558,7 +1556,7 @@ def ask_question_stream(data: Question):
                         cursor.execute("""
                             INSERT INTO messages
                             (chat_id, role, content, sources)
-                            VALUES (?, ?, ?, ?)
+                            VALUES (%s, %s, %s, %s)
                         """, (
                             data.chat_id,
                             "user",
@@ -1576,7 +1574,8 @@ def ask_question_stream(data: Question):
                                 retrieval_quality,
                                 grounding
                             )
-                            VALUES (?, ?, ?, ?, ?, ?)
+                            VALUES (%s, %s, %s, %s, %s, %s)
+                            RETURNING id
                         """, (
                             data.chat_id,
                             "assistant",
@@ -1588,12 +1587,12 @@ def ask_question_stream(data: Question):
                             if grounding else None
                         ))
 
-                        assistant_message_id = cursor.lastrowid
+                        assistant_message_id = cursor.fetchone()["id"]
 
                         cursor.execute("""
                             UPDATE chats
-                            SET title = ?
-                            WHERE chat_id = ?
+                            SET title = %s
+                            WHERE chat_id = %s
                             AND title = 'New Chat'
                         """, (
                             data.question[:40],
@@ -1668,7 +1667,7 @@ def submit_answer_feedback(data: AnswerFeedbackRequest):
         cursor.execute("""
             SELECT chat_id
             FROM chats
-            WHERE chat_id = ?
+            WHERE chat_id = %s
         """, (data.chat_id,))
 
         chat = cursor.fetchone()
@@ -1683,8 +1682,8 @@ def submit_answer_feedback(data: AnswerFeedbackRequest):
         cursor.execute("""
             SELECT id
             FROM messages
-            WHERE id = ?
-            AND chat_id = ?
+            WHERE id = %s
+            AND chat_id = %s
             AND role = 'assistant'
         """, (
             data.message_id,

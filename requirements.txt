@@ -11,3 +11,5 @@ pymupdf==2.2
 fastembed
 numpy
 scikit-learn
+supabase
+psycopg[binary]
