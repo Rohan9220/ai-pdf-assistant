@@ -1956,17 +1956,21 @@ function App() {
                                 <span>
                                   {msg.grounding.status === "likely_supported"
                                     ? "✅"
-                                    : msg.grounding.status === "needs_review"
-                                      ? "🔎"
-                                      : "⚠️"}
+                                    : msg.grounding.status === "mixed_sources"
+                                      ? "📚"
+                                      : msg.grounding.status === "needs_review"
+                                        ? "🔎"
+                                        : "⚠️"}
                                 </span>
 
                                 <strong>
                                   {msg.grounding.status === "likely_supported"
                                     ? "Answer Grounding: Likely Supported"
-                                    : msg.grounding.status === "needs_review"
-                                      ? "Answer Grounding: Needs Review"
-                                      : "Answer Grounding: Unsupported"}
+                                    : msg.grounding.status === "mixed_sources"
+                                      ? "Answer Grounding: Mixed Sources (PDF + General Knowledge)"
+                                      : msg.grounding.status === "needs_review"
+                                        ? "Answer Grounding: Needs Review"
+                                        : "Answer Grounding: Unsupported"}
                                 </strong>
                               </div>
 
@@ -1975,6 +1979,7 @@ function App() {
                                   "Answer grounding verification completed."}
                               </p>
 
+                              {/* UNSUPPORTED CLAIMS */}
                               {Array.isArray(
                                 msg.grounding.unsupported_claims,
                               ) &&
@@ -2002,6 +2007,7 @@ function App() {
                                   </div>
                                 )}
 
+                              {/* SUGGESTED CORRECTIONS */}
                               {Array.isArray(msg.grounding.corrections) &&
                                 msg.grounding.corrections.length > 0 && (
                                   <div className="grounding-corrections-section">
@@ -2028,6 +2034,7 @@ function App() {
                                   </div>
                                 )}
 
+                              {/* SUCCESS MESSAGE */}
                               {msg.grounding.status === "likely_supported" &&
                                 (!Array.isArray(
                                   msg.grounding.unsupported_claims,
@@ -2039,6 +2046,15 @@ function App() {
                                     verifier.
                                   </div>
                                 )}
+
+                              {/* MIXED SOURCES MESSAGE */}
+                              {msg.grounding.status === "mixed_sources" && (
+                                <div className="grounding-success-message">
+                                  📚 This answer may combine information from
+                                  your PDF with general knowledge. Check the
+                                  explanation above to distinguish the sources.
+                                </div>
+                              )}
                             </div>
                           )}
 

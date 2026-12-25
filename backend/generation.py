@@ -3,6 +3,7 @@
 # AI PDF ASSISTANT — GENERATION MODULE
 # Improved RAG Answer Quality
 # Automatic Model Fallback + Rate Limit Handling
+# Strict PDF Grounding + Mixed Source Verification
 # =====================================================
 
 import os
@@ -82,11 +83,9 @@ def groq_request(
     """
     Send a Groq request.
 
-    First tries the primary model.
-    If it fails, tries configured fallback models.
-
-    Returns:
-        Groq response or streaming response.
+    Tries the primary model first.
+    If it fails because of rate limits or model availability,
+    tries the configured fallback models.
     """
 
     last_error = None
@@ -130,6 +129,7 @@ def groq_request(
                 "model_not_found" in error_text
                 or "model is not available" in error_text
                 or "model_decommissioned" in error_text
+                or "model_not_available" in error_text
             ):
 
                 print(
@@ -181,17 +181,14 @@ def format_history(history=None):
 
 
 # =====================================================
-# 7. ANSWER PROMPT CREATION — IMPROVED RAG
-# =====================================================
-# =====================================================
-# 7. ANSWER PROMPT CREATION — STRICT PDF GROUNDING
+# 7. ANSWER PROMPT CREATION
+# STRICT PDF GROUNDING + NORMAL EDUCATIONAL MODE
 # =====================================================
 
 def create_answer_prompt(question, context, history=None):
 
     conversation_history = format_history(history)
 
-    # Detect questions that explicitly ask what the PDF contains.
     strict_pdf_patterns = [
         r"\bmentioned\s+in\s+(the\s+)?(pdf|document)\b",
         r"\blisted\s+in\s+(the\s+)?(pdf|document)\b",
@@ -325,97 +322,6 @@ IMPORTANT SOURCE RULES:
 
 5. Conversation history may help resolve follow-up
    questions but is not a source of verified facts.
-
-CONVERSATION HISTORY:
-
-{conversation_history}
-
-RETRIEVED PDF CONTEXT:
-
-{context}
-
-USER QUESTION:
-
-{question}
-
-ANSWER:
-"""
-
-    return prompt
-
-    conversation_history = format_history(history)
-
-    prompt = f"""
-You are an intelligent AI PDF Assistant with strong reasoning
-and document understanding abilities.
-
-Your task is to answer the user's question accurately,
-helpfully, and transparently using the retrieved PDF context.
-
-IMPORTANT ANSWERING RULES:
-
-1. First determine what information the PDF context actually contains.
-
-2. If the PDF directly answers the question:
-   Answer clearly using the document information.
-
-3. If the PDF provides PARTIAL information:
-   Explain the relevant information that is present.
-   Clearly identify what the PDF does not explicitly explain.
-   Do not reject the entire question just because the PDF
-   does not contain a complete definition or explanation.
-
-4. If the PDF mentions a topic but does not explain it:
-   First explain what the PDF says about that topic.
-   Then, if useful, provide a general conceptual explanation
-   using your own knowledge.
-   Clearly label this additional explanation as:
-   "General explanation (not explicitly stated in the PDF):"
-
-5. If the question asks for a definition, purpose, meaning,
-   example, application, or conceptual explanation of a topic
-   mentioned in the PDF:
-   You may provide a helpful general explanation even if
-   the PDF only lists the topic.
-   Clearly distinguish this from document content.
-
-6. If the PDF provides some relevant information but not
-   enough to answer every part:
-   Answer the supported parts.
-   Explain which specific details are missing.
-   Do not say that the entire answer is unavailable.
-
-7. If the retrieved context is completely unrelated to the
-   question and contains no useful information:
-   State that the retrieved PDF context does not contain
-   the requested information.
-   You may offer a clearly labeled general explanation
-   if it would help answer the question.
-
-8. Never falsely claim that general knowledge is directly
-   stated in the PDF.
-
-9. Never invent document-specific facts, quotations,
-   statistics, page contents, or definitions.
-
-10. Use conversation history only to understand the question
-    and follow-up references.
-    Do not treat previous AI answers as verified PDF facts.
-
-11. Use simple, clear, educational language.
-
-12. Answer the actual question directly.
-    Avoid unnecessary introductions and repetitive disclaimers.
-
-13. Use bullet points, examples, or headings when they
-    improve readability.
-
-14. If the user asks a conceptual question, prefer a useful
-    explanation over a short refusal.
-
-15. If the PDF contains only a topic outline, explain that
-    it is an outline and supplement with clearly labeled
-    general knowledge where appropriate.
 
 CONVERSATION HISTORY:
 
@@ -803,6 +709,7 @@ GENERATED QUESTIONS:
 
 # =====================================================
 # 15. ANSWER GROUNDING VERIFICATION
+# PDF CLAIMS vs GENERAL KNOWLEDGE
 # =====================================================
 
 def verify_answer_grounding(
@@ -814,10 +721,9 @@ def verify_answer_grounding(
     prompt = f"""
 You are an AI answer-grounding verification system.
 
-Compare the generated answer against the retrieved PDF context.
-
-The answer may contain a clearly labeled general explanation.
-Do not treat all general knowledge as a document-supported fact.
+Your task is to evaluate whether the generated answer
+accurately distinguishes PDF-supported information
+from general knowledge.
 
 QUESTION:
 
@@ -831,46 +737,58 @@ GENERATED ANSWER:
 
 {answer}
 
-RULES:
+VERIFICATION RULES:
 
-1. Use only the provided PDF context to determine
-   whether document-specific claims are supported.
+1. Evaluate PDF-specific claims ONLY against the
+   provided PDF context.
 
-2. Do not use outside knowledge to justify claims
-   as being present in the PDF.
+2. Determine whether the answer accurately represents
+   what the PDF states, explains, lists, or omits.
 
-3. Identify unsupported or contradicted claims.
+3. A claim that the PDF does not provide a detail
+   may be supported if the supplied context reasonably
+   establishes that the detail is absent.
 
-4. Do not mark accurate paraphrases as unsupported.
+4. General knowledge is not automatically unsupported
+   if it is clearly labeled as general knowledge and
+   is not presented as a PDF fact.
 
-5. If all document-specific claims are supported,
-   use likely_supported.
+5. If the answer mixes supported PDF information
+   with clearly separated general knowledge,
+   use the status "mixed_sources".
 
-6. If the answer makes unsupported claims about the PDF,
-   use unsupported.
+6. If all substantive claims are directly supported
+   by the PDF and no external explanation is included,
+   use "likely_supported".
 
-7. If verification is unclear,
-   use needs_review.
+7. If the answer includes an external explanation
+   but incorrectly claims that it comes from the PDF,
+   use "unsupported".
 
-8. A clearly labeled general explanation that is not
-   claimed to come from the PDF should not automatically
-   make the answer unsupported.
+8. If document support is unclear or the retrieved
+   context is insufficient to verify the claims,
+   use "needs_review".
 
-9. Provide a short explanation.
+9. Do not mark accurate paraphrases as unsupported.
 
-10. List unsupported claims and reasons.
+10. Do not use outside knowledge to verify claims
+    as being present in the PDF.
 
-11. Suggest corrections using only PDF information.
+11. Identify unsupported claims and explain why.
 
-12. Return ONLY valid JSON.
+12. Suggest corrections only when needed.
 
-13. Do not include markdown fences.
+13. Keep the verification message short and clear.
+
+14. Return ONLY valid JSON.
+
+15. Do not include markdown fences.
 
 JSON FORMAT:
 
 {{
-    "status": "likely_supported",
-    "message": "The document-specific claims appear supported by the context.",
+    "status": "mixed_sources",
+    "message": "PDF claims are supported, while additional explanation is clearly labeled as general knowledge.",
     "unsupported_claims": [],
     "corrections": []
 }}
@@ -878,6 +796,7 @@ JSON FORMAT:
 VALID STATUSES:
 
 likely_supported
+mixed_sources
 unsupported
 needs_review
 """
@@ -925,6 +844,7 @@ needs_review
 
         valid_statuses = [
             "likely_supported",
+            "mixed_sources",
             "unsupported",
             "needs_review"
         ]
@@ -1008,7 +928,10 @@ needs_review
 
         return {
             "status": status,
-            "warning": status != "likely_supported",
+            "warning": status in [
+                "unsupported",
+                "needs_review"
+            ],
             "message": message,
             "unsupported_claims": valid_claims,
             "corrections": valid_corrections,
