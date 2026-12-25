@@ -1,3 +1,4 @@
+
 from backend.retrieval import search_chunks
 from backend.generation import (
     generate_answer,
@@ -26,7 +27,7 @@ NO_INFORMATION_MESSAGE = (
 
 def normalize_text(text):
     """
-    Normalize text for keyword comparison.
+    Normalize text for keyword and phrase comparison.
     """
 
     text = str(text).lower()
@@ -37,9 +38,7 @@ def normalize_text(text):
         text
     )
 
-    text = " ".join(text.split())
-
-    return text
+    return " ".join(text.split())
 
 
 # =====================================================
@@ -60,81 +59,345 @@ def extract_question_keywords(question):
         "would", "should", "explain", "describe",
         "tell", "me", "about", "purpose", "use",
         "used", "uses", "mean", "means", "give",
-        "show", "define", "definition"
+        "show", "define", "definition", "each",
+        "five", "four", "three", "two", "one",
+        "types", "type", "examples", "example",
+        "list", "name", "mention", "provide",
+        "details", "different", "common",
+        "specific", "following", "below",
+        "above", "including", "contains",
+        "contain", "discuss", "structure",
+        "structures", "describe", "their",
+        "its", "such", "many", "most"
     }
 
     normalized = normalize_text(question)
 
-    keywords = [
+    return [
         word
         for word in normalized.split()
         if word not in stop_words and len(word) > 2
     ]
 
-    return keywords
+
+# =====================================================
+# 3. TOPIC PHRASE EXTRACTION
+# =====================================================
+
+def extract_topic_phrases(question):
+    """
+    Extract the core topic from a question by removing
+    question structures and requests for details.
+    """
+
+    normalized = normalize_text(question)
+
+    removal_phrases = [
+        "what are",
+        "what is",
+        "why are",
+        "why is",
+        "how do",
+        "how does",
+        "how can",
+        "how to",
+        "give an example of",
+        "give examples of",
+        "provide examples of",
+        "explain the",
+        "describe the",
+        "list the",
+        "name the",
+        "types of",
+        "type of",
+        "five",
+        "four",
+        "three",
+        "two",
+        "one",
+        "each",
+        "examples",
+        "example",
+        "details",
+        "different",
+        "common",
+        "specific",
+        "following",
+        "below",
+        "above",
+        "in detail",
+        "and give",
+        "and explain",
+        "and describe"
+    ]
+
+    for phrase in removal_phrases:
+        normalized = normalized.replace(
+            phrase,
+            " "
+        )
+
+    return " ".join(normalized.split())
 
 
 # =====================================================
-# 3. TOPIC MATCH DETECTION
+# 4. TOPIC MATCH DETECTION
 # =====================================================
 
 def detect_topic_match(question, results):
     """
-    Detect whether the question topic appears
-    explicitly in retrieved document chunks.
+    Detect whether the core topic appears in retrieved
+    document chunks.
+
+    Topic detection is independent of whether the
+    requested details are present.
     """
 
     if not results or not question:
         return False
 
+    context = normalize_text(
+        " ".join(
+            result.get("chunk", "")
+            for result in results
+        )
+    )
+
+    topic_phrase = extract_topic_phrases(
+        question
+    )
+
+    # Direct core-topic phrase match.
+    if (
+        topic_phrase
+        and len(topic_phrase.split()) >= 2
+        and topic_phrase in context
+    ):
+        return True
+
+    keywords = extract_question_keywords(
+        question
+    )
+
+    if not keywords:
+        return False
+
+    # Check meaningful keyword pairs.
+    for index in range(
+        len(keywords) - 1
+    ):
+
+        phrase = (
+            keywords[index]
+            + " "
+            + keywords[index + 1]
+        )
+
+        if phrase in context:
+            return True
+
+    # Match a reasonable portion of core keywords.
+    matched = sum(
+        1
+        for keyword in keywords
+        if keyword in context
+    )
+
+    return (
+        matched / len(keywords)
+    ) >= 0.40
+
+
+# =====================================================
+# 5. DETAIL PRESENCE DETECTION
+# =====================================================
+
+def detect_details_match(question, results):
+    """
+    Determine whether the document contains the
+    requested details rather than merely mentioning
+    the question's topic.
+
+    For requests involving types or examples:
+    - Topic words alone do not count.
+    - Detail-specific keywords must be present.
+    - The retrieved text must contain additional
+      meaningful information related to the request.
+
+    This is a heuristic, not a guaranteed semantic
+    assessment of document completeness.
+    """
+
+    if not results or not question:
+        return False
+
+    context = normalize_text(
+        " ".join(
+            result.get("chunk", "")
+            for result in results
+        )
+    )
+
+    question_normalized = normalize_text(
+        question
+    )
+
+    # -------------------------------------------------
+    # DETECT DETAIL REQUEST TYPE
+    # -------------------------------------------------
+
+    asks_for_types = bool(
+        re.search(
+            r"\b(types|type|kinds|kind|categories|category)\b",
+            question_normalized
+        )
+    )
+
+    asks_for_examples = bool(
+        re.search(
+            r"\b(example|examples|illustrate)\b",
+            question_normalized
+        )
+    )
+
+    asks_for_explanation = bool(
+        re.search(
+            r"\b(explain|describe|purpose|why|how)\b",
+            question_normalized
+        )
+    )
+
+    # -------------------------------------------------
+    # TYPES REQUEST
+    # -------------------------------------------------
+
+    if asks_for_types:
+
+        type_evidence = [
+            "types of",
+            "different types",
+            "categories of",
+            "kinds of",
+            "classification",
+            "classified into",
+            "following types",
+            "five types",
+            "four types",
+            "three types",
+            "two types"
+        ]
+
+        if not any(
+            phrase in context
+            for phrase in type_evidence
+        ):
+
+            return False
+
+    # -------------------------------------------------
+    # EXAMPLES REQUEST
+    # -------------------------------------------------
+
+    if asks_for_examples:
+
+        example_evidence = [
+            "example",
+            "examples",
+            "for instance",
+            "such as",
+            "illustration",
+            "sample question",
+            "sample questions"
+        ]
+
+        if not any(
+            phrase in context
+            for phrase in example_evidence
+        ):
+
+            return False
+
+    # -------------------------------------------------
+    # EXPLANATION REQUEST
+    # -------------------------------------------------
+
+    if asks_for_explanation:
+
+        explanation_evidence = [
+            "because",
+            "in order to",
+            "this means",
+            "the purpose",
+            "is used to",
+            "helps to",
+            "designed to",
+            "refers to",
+            "defined as",
+            "works by",
+            "process of"
+        ]
+
+        if not any(
+            phrase in context
+            for phrase in explanation_evidence
+        ):
+
+            return False
+
+    # -------------------------------------------------
+    # GENERIC DETAIL MATCH
+    # -------------------------------------------------
+
+    topic_keywords = {
+        "data",
+        "sufficiency",
+        "reasoning",
+        "deductive",
+        "questions",
+        "question"
+    }
+
     question_keywords = extract_question_keywords(
         question
     )
 
-    if not question_keywords:
+    detail_keywords = [
+        keyword
+        for keyword in question_keywords
+        if keyword not in topic_keywords
+    ]
+
+    if not detail_keywords:
         return False
 
-    combined_context = " ".join(
-        result.get("chunk", "")
-        for result in results
-    )
-
-    normalized_context = normalize_text(
-        combined_context
-    )
-
-    matched_keywords = sum(
+    matched_detail_keywords = sum(
         1
-        for keyword in question_keywords
-        if keyword in normalized_context
+        for keyword in detail_keywords
+        if keyword in context
     )
 
-    match_ratio = (
-        matched_keywords / len(question_keywords)
+    detail_ratio = (
+        matched_detail_keywords
+        / len(detail_keywords)
     )
 
-    return match_ratio >= 0.50
+    return detail_ratio >= 0.60
 
 
 # =====================================================
-# 4. RETRIEVAL QUALITY EVALUATION
+# 6. RETRIEVAL QUALITY EVALUATION
 # =====================================================
 
 def evaluate_retrieval(results, question=None):
     """
-    Improved retrieval evaluation.
-
-    Considers:
+    Evaluate retrieval quality using:
     - Average retrieval score
     - Highest retrieval score
-    - Explicit topic match
+    - Topic presence
+    - Requested detail presence
     - Number of relevant chunks
 
-    Does not artificially increase similarity scores.
-
-    Important:
-    Topic presence alone does not mean that the
-    document contains detailed supporting information.
+    Does not modify or artificially increase scores.
     """
 
     if not results:
@@ -145,15 +408,13 @@ def evaluate_retrieval(results, question=None):
             "highest_score": 0.0,
             "confidence": "low",
             "topic_found": False,
+            "details_found": False,
             "context_level": "none",
+            "relevant_chunks": 0,
             "message": (
                 "No relevant document content was retrieved."
             )
         }
-
-    # -------------------------------------------------
-    # RETRIEVAL SCORES
-    # -------------------------------------------------
 
     scores = [
         float(result.get("score", 0.0))
@@ -165,7 +426,8 @@ def evaluate_retrieval(results, question=None):
     highest_score = max(scores)
 
     relevant_chunks = sum(
-        1 for score in scores
+        1
+        for score in scores
         if score >= 0.45
     )
 
@@ -174,12 +436,14 @@ def evaluate_retrieval(results, question=None):
         results
     ) if question else False
 
-    # -------------------------------------------------
-    # QUALITY EVALUATION
-    # -------------------------------------------------
+    details_found = detect_details_match(
+        question,
+        results
+    ) if question else False
 
-    # Strong:
-    # Multiple chunks have high relevance.
+    # -------------------------------------------------
+    # QUALITY LEVEL
+    # -------------------------------------------------
 
     if (
         average_score >= 0.75
@@ -189,16 +453,16 @@ def evaluate_retrieval(results, question=None):
         quality = "strong"
         confidence = "high"
 
-        context_level = "detailed_context"
+        context_level = (
+            "detailed_context"
+            if details_found
+            else "topic_found"
+        )
 
         message = (
             "Multiple highly relevant document chunks "
             "were retrieved."
         )
-
-    # Good:
-    # Average score is good, or the top chunk
-    # is highly relevant and another chunk supports it.
 
     elif (
         average_score >= 0.60
@@ -211,15 +475,22 @@ def evaluate_retrieval(results, question=None):
         quality = "good"
         confidence = "high"
 
-        context_level = "relevant_context"
+        if topic_found and not details_found:
 
-        message = (
-            "Relevant document information was retrieved."
-        )
+            context_level = "topic_found"
 
-    # Moderate:
-    # The top chunk is relevant, but overall context
-    # may be limited.
+            message = (
+                "The topic appears in the document, "
+                "but the requested details may be missing."
+            )
+
+        else:
+
+            context_level = "relevant_context"
+
+            message = (
+                "Relevant document information was retrieved."
+            )
 
     elif (
         highest_score >= 0.50
@@ -232,14 +503,23 @@ def evaluate_retrieval(results, question=None):
         quality = "moderate"
         confidence = "medium"
 
-        if topic_found:
+        if topic_found and not details_found:
 
             context_level = "topic_found"
 
             message = (
                 "The topic appears in the document, "
                 "but detailed supporting information "
-                "may be limited."
+                "answering the question is limited."
+            )
+
+        elif topic_found:
+
+            context_level = "relevant_context"
+
+            message = (
+                "The topic appears in the document, "
+                "and some supporting information was retrieved."
             )
 
         else:
@@ -251,21 +531,29 @@ def evaluate_retrieval(results, question=None):
                 "but the supporting context is limited."
             )
 
-    # Weak:
-    # Neither the top chunk nor overall context
-    # provides enough evidence.
-
     else:
 
         quality = "weak"
         confidence = "low"
 
-        context_level = "limited_context"
+        if topic_found and not details_found:
 
-        message = (
-            "The retrieved content has a weak match "
-            "with the question. Verify the answer carefully."
-        )
+            context_level = "topic_found"
+
+            message = (
+                "The topic is mentioned in the document, "
+                "but the requested details were not found "
+                "in the retrieved context."
+            )
+
+        else:
+
+            context_level = "limited_context"
+
+            message = (
+                "The retrieved content has a weak match "
+                "with the question. Verify the answer carefully."
+            )
 
     # -------------------------------------------------
     # FINAL EVALUATION
@@ -283,6 +571,7 @@ def evaluate_retrieval(results, question=None):
         ),
         "confidence": confidence,
         "topic_found": topic_found,
+        "details_found": details_found,
         "context_level": context_level,
         "relevant_chunks": relevant_chunks,
         "message": message
@@ -290,7 +579,7 @@ def evaluate_retrieval(results, question=None):
 
 
 # =====================================================
-# 5. AI ANSWER GROUNDING VERIFICATION
+# 7. AI ANSWER GROUNDING VERIFICATION
 # =====================================================
 
 def evaluate_grounding(
@@ -324,7 +613,7 @@ def evaluate_grounding(
 
 
 # =====================================================
-# 6. FOLLOW-UP QUESTION REWRITING
+# 8. FOLLOW-UP QUESTION REWRITING
 # =====================================================
 
 def prepare_question(question, history):
@@ -358,7 +647,7 @@ def prepare_question(question, history):
 
 
 # =====================================================
-# 7. RETRIEVE DOCUMENT CONTEXT
+# 9. RETRIEVE DOCUMENT CONTEXT
 # =====================================================
 
 def retrieve_context(
@@ -419,6 +708,11 @@ def retrieve_context(
     )
 
     print(
+        "Details Found:",
+        evaluation["details_found"]
+    )
+
+    print(
         "Context Level:",
         evaluation["context_level"]
     )
@@ -441,7 +735,7 @@ def retrieve_context(
 
 
 # =====================================================
-# 8. NORMAL PDF QUESTION ANSWERING
+# 10. NORMAL PDF QUESTION ANSWERING
 # =====================================================
 
 def ask_pdf_question(
@@ -512,7 +806,7 @@ def ask_pdf_question(
 
 
 # =====================================================
-# 9. STREAMING PDF QUESTION ANSWERING
+# 11. STREAMING PDF QUESTION ANSWERING
 # =====================================================
 
 def ask_pdf_question_stream(
@@ -626,8 +920,3 @@ def ask_pdf_question_stream(
         "type": "done",
         "content": None
     }
-
-
-# =====================================================
-# END OF RAG MODULE
-# =====================================================
