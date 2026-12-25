@@ -7,6 +7,13 @@ from backend.generation import (
     verify_answer_grounding
 )
 
+import re
+
+
+# =====================================================
+# CONFIGURATION
+# =====================================================
+
 RETRIEVAL_TOP_K = 5
 
 NO_INFORMATION_MESSAGE = (
@@ -15,53 +22,209 @@ NO_INFORMATION_MESSAGE = (
 
 
 # =====================================================
-# 1. RETRIEVAL QUALITY EVALUATION
+# 1. TEXT NORMALIZATION
 # =====================================================
 
-def evaluate_retrieval(results):
+def normalize_text(text):
     """
-    Evaluate the relevance of retrieved document chunks.
+    Normalize text for keyword comparison.
+    """
+
+    text = str(text).lower()
+
+    text = re.sub(
+        r"[^a-z0-9\s]",
+        " ",
+        text
+    )
+
+    text = " ".join(text.split())
+
+    return text
+
+
+# =====================================================
+# 2. QUESTION KEYWORD EXTRACTION
+# =====================================================
+
+def extract_question_keywords(question):
+    """
+    Extract meaningful topic keywords from a question.
+    """
+
+    stop_words = {
+        "what", "why", "how", "when", "where",
+        "who", "which", "is", "are", "was",
+        "were", "the", "a", "an", "of", "to",
+        "in", "on", "for", "and", "or", "with",
+        "does", "do", "did", "can", "could",
+        "would", "should", "explain", "describe",
+        "tell", "me", "about", "purpose", "use",
+        "used", "uses", "mean", "means", "give",
+        "show", "define", "definition"
+    }
+
+    normalized = normalize_text(question)
+
+    keywords = [
+        word
+        for word in normalized.split()
+        if word not in stop_words and len(word) > 2
+    ]
+
+    return keywords
+
+
+# =====================================================
+# 3. TOPIC MATCH DETECTION
+# =====================================================
+
+def detect_topic_match(question, results):
+    """
+    Detect whether the question's key topic is
+    explicitly mentioned in retrieved chunks.
     """
 
     if not results:
+        return False
+
+    question_keywords = extract_question_keywords(
+        question
+    )
+
+    if not question_keywords:
+        return False
+
+    combined_context = " ".join(
+        result.get("chunk", "")
+        for result in results
+    )
+
+    normalized_context = normalize_text(
+        combined_context
+    )
+
+    matched_keywords = sum(
+        1
+        for keyword in question_keywords
+        if keyword in normalized_context
+    )
+
+    match_ratio = (
+        matched_keywords / len(question_keywords)
+    )
+
+    return match_ratio >= 0.50
+
+
+# =====================================================
+# 4. RETRIEVAL QUALITY EVALUATION
+# =====================================================
+
+def evaluate_retrieval(results, question=None):
+    """
+    Evaluate retrieval relevance.
+
+    Considers:
+    - Average hybrid retrieval score
+    - Highest retrieval score
+    - Explicit topic keyword match
+
+    Does not artificially inflate similarity scores.
+    """
+
+    if not results:
+
         return {
             "quality": "weak",
             "average_score": 0.0,
-            "confidence": "low"
+            "confidence": "low",
+            "topic_found": False,
+            "context_level": "none",
+            "message": "No relevant document content was retrieved."
         }
 
     scores = [
-        result.get("score", 0.0)
+        float(result.get("score", 0.0))
         for result in results
     ]
 
     average_score = sum(scores) / len(scores)
 
+    highest_score = max(scores)
+
+    topic_found = detect_topic_match(
+        question,
+        results
+    ) if question else False
+
+    # -------------------------------------------------
+    # QUALITY BASED ON RETRIEVAL SCORES
+    # -------------------------------------------------
+
     if average_score >= 0.75:
+
         quality = "strong"
         confidence = "high"
 
     elif average_score >= 0.60:
+
         quality = "good"
         confidence = "high"
 
     elif average_score >= 0.45:
+
         quality = "moderate"
         confidence = "medium"
 
     else:
+
         quality = "weak"
         confidence = "low"
+
+    # -------------------------------------------------
+    # CONTEXT LEVEL
+    # -------------------------------------------------
+
+    if topic_found and average_score < 0.60:
+
+        context_level = "topic_found"
+
+        message = (
+            "The topic appears in the document, "
+            "but detailed supporting information may be limited."
+        )
+
+    elif average_score >= 0.60:
+
+        context_level = "relevant_context"
+
+        message = (
+            "Relevant document information was retrieved."
+        )
+
+    else:
+
+        context_level = "limited_context"
+
+        message = (
+            "Some potentially relevant content was retrieved, "
+            "but the match is weak."
+        )
 
     return {
         "quality": quality,
         "average_score": round(average_score, 3),
-        "confidence": confidence
+        "confidence": confidence,
+        "highest_score": round(highest_score, 3),
+        "topic_found": topic_found,
+        "context_level": context_level,
+        "message": message
     }
 
 
 # =====================================================
-# 2. AI ANSWER GROUNDING VERIFICATION
+# 5. AI ANSWER GROUNDING VERIFICATION
 # =====================================================
 
 def evaluate_grounding(
@@ -76,6 +239,7 @@ def evaluate_grounding(
     """
 
     if not results:
+
         return {
             "status": "unsupported",
             "warning": True,
@@ -94,7 +258,7 @@ def evaluate_grounding(
 
 
 # =====================================================
-# 3. FOLLOW-UP QUESTION REWRITING
+# 6. FOLLOW-UP QUESTION REWRITING
 # =====================================================
 
 def prepare_question(question, history):
@@ -105,6 +269,7 @@ def prepare_question(question, history):
     """
 
     try:
+
         rewritten_question = rewrite_query(
             question,
             history
@@ -114,16 +279,20 @@ def prepare_question(question, history):
             isinstance(rewritten_question, str)
             and rewritten_question.strip()
         ):
+
             return rewritten_question.strip()
 
     except Exception as e:
-        print(f"Question rewriting failed: {e}")
+
+        print(
+            f"Question rewriting failed: {e}"
+        )
 
     return question
 
 
 # =====================================================
-# 4. RETRIEVE DOCUMENT CONTEXT
+# 7. RETRIEVE DOCUMENT CONTEXT
 # =====================================================
 
 def retrieve_context(
@@ -142,16 +311,54 @@ def retrieve_context(
         top_k=RETRIEVAL_TOP_K
     )
 
-    evaluation = evaluate_retrieval(results)
+    evaluation = evaluate_retrieval(
+        results,
+        question
+    )
 
     print("\n========== RAG QUALITY REPORT ==========")
+
     print("Question:", question)
+
     print("Retrieved Chunks:", len(results))
-    print("Average Similarity:", evaluation["average_score"])
-    print("Retrieval Quality:", evaluation["quality"])
-    print("Confidence Level:", evaluation["confidence"])
+
+    print(
+        "Average Similarity:",
+        evaluation["average_score"]
+    )
+
+    print(
+        "Highest Similarity:",
+        evaluation.get("highest_score", 0.0)
+    )
+
+    print(
+        "Retrieval Quality:",
+        evaluation["quality"]
+    )
+
+    print(
+        "Confidence Level:",
+        evaluation["confidence"]
+    )
+
+    print(
+        "Topic Found:",
+        evaluation["topic_found"]
+    )
+
+    print(
+        "Context Level:",
+        evaluation["context_level"]
+    )
+
+    print(
+        "Evaluation:",
+        evaluation["message"]
+    )
 
     for result in results:
+
         print(
             f"Page: {result.get('page')} | "
             f"Score: {result.get('score')}"
@@ -163,7 +370,7 @@ def retrieve_context(
 
 
 # =====================================================
-# 5. NORMAL PDF QUESTION ANSWERING
+# 8. NORMAL PDF QUESTION ANSWERING
 # =====================================================
 
 def ask_pdf_question(
@@ -234,7 +441,7 @@ def ask_pdf_question(
 
 
 # =====================================================
-# 6. STREAMING PDF QUESTION ANSWERING
+# 9. STREAMING PDF QUESTION ANSWERING
 # =====================================================
 
 def ask_pdf_question_stream(
@@ -323,9 +530,10 @@ def ask_pdf_question_stream(
             "content": piece
         }
 
-    complete_answer = "".join(answer_parts)
+    complete_answer = "".join(
+        answer_parts
+    )
 
-    # Verify completed answer against PDF context
     grounding = evaluate_grounding(
         question=standalone_question,
         answer=complete_answer,
@@ -347,3 +555,8 @@ def ask_pdf_question_stream(
         "type": "done",
         "content": None
     }
+
+
+# =====================================================
+# END OF RAG MODULE
+# =====================================================
